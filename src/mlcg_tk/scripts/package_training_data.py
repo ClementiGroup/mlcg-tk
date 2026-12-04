@@ -2,7 +2,7 @@ import os.path as osp
 import sys
 
 from mlcg_tk.input_generator.raw_dataset import RawDataset
-from mlcg_tk.input_generator.utils import get_output_tag
+from mlcg_tk.input_generator.utils import get_output_tag, build_exclusion_list
 
 from tqdm import tqdm
 from time import ctime
@@ -31,21 +31,25 @@ def package_training_data(
     train_size: Union[float, int, None] = 0.8,
     train_mols: Optional[List[str]] = None,
     val_mols: Optional[List[str]] = None,
-    random_state: Optional[str] = None,
+    random_state: Optional[int] = None,
     mol_num_batches: Optional[int] = 1,
     keep_batches: Optional[bool] = False,
+    excluded_order: Optional[int] = None,
+    symmetrize_excluded_pairs: Optional[bool] = False,
+    excluded_prior_nls: Optional[List[str]] = None,
+    prior_tag: Optional[str] = None,
 ):
     """
-    Computes structural features and accumulates statistics on dataset samples
+    Packages CG coordinates, delta forces and embeddings into an HDF5 dataset
 
     Parameters
     ----------
     dataset_name : str
         Name given to specific dataset
-    dataset_tag : str
-        Label given to all output files produced from dataset
     names : List[str]
         List of sample names
+    dataset_tag : str
+        Label given to all output files produced from dataset
     force_tag : str
         Label given to produced delta forces and saved packaged data
     training_data_dir : str
@@ -74,11 +78,24 @@ def package_training_data(
         Controls shuffling applied to the data before applying the split
     mol_num_batches : int
         If greater than 1, will load each molecule data from the specified number of batches
-        that were be treated as different samples
+        that will be treated as different samples
     keep_batches : bool
         If set to True, batches will be put as individual molecules in the h5 dataset and
         the partition file will be built accordingly. Otherwise, if batches exist, they will be
         accumulated into one single molecule.
+    excluded_order : int
+        Maximum graph separation of the excluded pairs:
+        2 = bonds
+        3 = bonds and angles
+        4 = bonds, angles, and dihedrals
+    symmetrize_excluded_pairs : bool
+        If true, symmetric pairs will be added to excluded pairs list
+    excluded_prior_nls : Optional[List[str]]
+        List of names of prior neighbour lists to be used to compute excluded pairs. If None, 
+        all pairs up to excluded_order bonds apart are computed from the topology and excluded. 
+        The highest order of the selected neighbour lists must equal excluded_order.
+    prior_tag : Optional[str]
+        Tag of the prior neighbour lists to load (required if excluded_prior_nls is set)
     """
     if keep_batches and mol_num_batches > 1:
         dataset = RawDataset(
@@ -91,8 +108,19 @@ def package_training_data(
     if save_h5:
         # Create H5 of training data
         fnout_h5 = osp.join(save_dir, f"{output_tag[1:]}.h5")
-
+        if excluded_order is not None and excluded_order > 1:
+            if excluded_prior_nls is not None:
+                if prior_tag is None:
+                    raise ValueError("prior_tag must be provided when excluded_prior_nls is set")
+                else:
+                    load_cg_structure = False
+            else:
+                load_cg_structure = True
+        else:
+            load_cg_structure = False
         with h5py.File(fnout_h5, "w") as f:
+            if excluded_order is not None and excluded_order > 1:
+                f.attrs["excluded_order"] = excluded_order
             metaset = f.create_group(dataset_name)
             for samples in tqdm(dataset, f"Packaging {dataset_name} dataset..."):
                 if not samples.has_delta_forces_output(
@@ -112,18 +140,20 @@ def package_training_data(
                     cg_coords,
                     cg_delta_forces,
                     cg_embeds,
+                    cg_structure,
                 ) = samples.load_training_inputs(
                     training_data_dir=training_data_dir,
                     force_tag=force_tag,
                     mol_num_batches=mol_num_batches,
                     keep_batches=keep_batches,
+                    load_cg_structure=load_cg_structure,
                 )
 
                 if mol_num_batches > 1 and not keep_batches:
                     name = f"{samples.tag}{samples.mol_name}"
                 else:
                     name = f"{samples.tag}{samples.name}"
-                hdf_group = metaset.create_group(name)
+                hdf_group = metaset.create_group(name, track_order=True)
 
                 hdf_group.create_dataset("cg_coords", data=cg_coords.astype(np.float32))
                 hdf_group.create_dataset(
@@ -131,6 +161,28 @@ def package_training_data(
                 )
                 hdf_group.attrs["cg_embeds"] = cg_embeds
                 hdf_group.attrs["N_frames"] = cg_coords.shape[0]
+                if excluded_order is not None and excluded_order > 1:
+                    prior_nls = None
+                    if excluded_prior_nls is not None:
+                        mol_save_templ = osp.join(
+                            training_data_dir,
+                            get_output_tag([samples.tag, samples.mol_name], placement="before"),
+                        )
+                        full_prior_nls = samples.load_prior_nls(
+                                mol_save_templ,
+                                get_output_tag(prior_tag, placement="after")
+                        )
+                        missing = [n for n in excluded_prior_nls if n not in full_prior_nls]
+                        if len(missing) != 0:
+                            raise KeyError(f"{missing} not in prior nls {list(full_prior_nls.keys())}")
+                        prior_nls = [full_prior_nls[n] for n in excluded_prior_nls]
+                    excluded_pairs = build_exclusion_list(
+                        excluded_order=excluded_order,
+                        symmetrize=symmetrize_excluded_pairs,
+                        topology=cg_structure.topology if cg_structure is not None else None,
+                        prior_nls=prior_nls,
+                    )
+                    hdf_group.attrs["excluded_pairs"] = excluded_pairs
                 if mol_num_batches > 1 and not keep_batches:
                     print("All batches saved in one molecule - exit batch loop")
                     break
@@ -223,7 +275,8 @@ def combine_datasets(
     save_partition: Optional[bool] = True,
 ):
     """
-    Computes structural features and accumulates statistics on dataset samples
+    Builds a train/validation partition file containing the molecule names associated with the dataset
+    as well as the corresponding batch sizes
 
     Parameters
     ----------

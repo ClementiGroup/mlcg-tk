@@ -443,10 +443,8 @@ class SampleCollection:
         )
         cg_xyz = self.input_traj.atom_slice(self.cg_atom_indices).xyz
 
-        with pd.option_context(
-            "future.no_silent_downcasting", True
-        ):  # Clean pd dataframe from <NA entries> before saving
-            self.cg_dataframe.formal_charge = self.cg_dataframe.formal_charge.fillna(0)
+        # Clean pd dataframe from <NA entries> before saving
+        self.cg_dataframe.formal_charge = self.cg_dataframe.formal_charge.fillna(0)
 
         cg_traj = md.Trajectory(cg_xyz, md.Topology.from_dataframe(self.cg_dataframe))
         cg_traj.save_pdb(f"{mol_save_templ}cg_structure.pdb")
@@ -753,10 +751,10 @@ class SampleCollection:
         cg_embeds = np.load(f"{mol_save_templ}cg_embeds.npy")
         cg_pdb = md.load(f"{mol_save_templ}cg_structure.pdb")
         # load NLs
-        ofile = f"{mol_save_templ}prior_nls{get_output_tag(prior_tag, placement='after')}.pkl"
-
-        with open(ofile, "rb") as f:
-            cg_prior_nls = pickle.load(f)
+        cg_prior_nls = self.load_prior_nls(
+            mol_save_templ,
+            get_output_tag(prior_tag, placement='after'),
+        )
         return cg_coords, cg_forces, cg_embeds, cg_pdb, cg_prior_nls
 
     def load_cg_output_into_batches(
@@ -807,20 +805,24 @@ class SampleCollection:
         mol_num_batches: int = 1,
         keep_batches: bool = False,
         stride: int = 1,
+        load_cg_structure: bool = False,
     ) -> Tuple:
         """
         Loads all cg data produced by `save_cg_output` and `get_prior_nls`
 
         Parameters
         ----------
-        training_data:
+        training_data_dir:
             Location of saved cg data including delta forces
         force_tag:
             String identifying the produced delta forces
-
+        load_cg_structure:
+            Whether cg structure should be loaded for topology information
+        
         Returns
         -------
-        Tuple of np.ndarrays containing coarse grained coordinates, delta forces, and embeddings,
+        Tuple of np.ndarrays containing coarse grained coordinates, delta forces, embeddings,
+        and the cg_structure if requested (md.Trajectory or None)
         """
         mol_save_templ = os.path.join(
             training_data_dir,
@@ -830,6 +832,10 @@ class SampleCollection:
             training_data_dir, get_output_tag([self.tag, self.name], placement="before")
         )
         cg_embeds = np.load(f"{mol_save_templ}cg_embeds.npy")
+        if load_cg_structure:
+            cg_structure = self.load_cg_structure(mol_save_templ)
+        else:
+            cg_structure = None
         if mol_num_batches > 1 and not keep_batches:
             cg_coords = []
             cg_forces = []
@@ -862,7 +868,54 @@ class SampleCollection:
             )
             force_file_path = f"{save_templ_forces}delta_forces.npy"
             cg_forces = np.load(force_file_path)[::stride]
-        return cg_coords, cg_forces, cg_embeds
+        return cg_coords, cg_forces, cg_embeds, cg_structure
+
+    def load_cg_structure(
+            self,
+            mol_save_templ: str,
+        ) -> md.Trajectory:
+        """
+        Loads the cg pdb structure saved by `process_raw_dataset`
+
+        Parameters
+        ----------
+        mol_save_templ:
+            Path prefix of the molecule's saved cg data (directory + tag + molecule name)
+
+        Returns
+        -------
+        mdtraj.Trajectory of cg structure
+        """
+        if os.path.isfile(f"{mol_save_templ}cg_structure.pdb"):
+            return md.load(f"{mol_save_templ}cg_structure.pdb")
+        else:
+            raise FileNotFoundError(f"No cg_structure.pdb found for {f'{self.tag}{self.name}'}")
+
+    def load_prior_nls(
+            self,
+            mol_save_templ: str,
+            prior_templ: str,
+        ) -> Dict:
+        """
+        Loads the prior neighbour lists saved by `get_prior_nls`
+
+        Parameters
+        ----------
+        mol_save_templ:
+            Path prefix of the molecule's saved cg data (directory + tag + molecule name)
+        prior_templ:
+            Prior tag formatted with get_output_tag(prior_tag, placement="after")
+
+        Returns
+        -------
+        Dictionary of prior neighbour lists keyed by neighbour list name
+        """
+        ofile = f"{mol_save_templ}prior_nls{prior_templ}.pkl"
+        if os.path.isfile(ofile):
+            with open(ofile, "rb") as f:
+                return pickle.load(f)
+        else:
+            raise FileNotFoundError(f"No prior neighbour lists found at {ofile}")
 
 
 class RawDataset:
