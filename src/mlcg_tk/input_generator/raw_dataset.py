@@ -710,7 +710,7 @@ class SampleCollection:
                 return False
         return True
 
-    def load_cg_output(self, save_dir: str, prior_tag: str = "", load_cg_structure: bool = False) -> Tuple:
+    def load_cg_output(self, save_dir: str, prior_tag: str = "") -> Tuple:
         """
         Loads all cg data produced by `save_cg_output` and `get_prior_nls`
 
@@ -804,15 +804,17 @@ class SampleCollection:
 
         Parameters
         ----------
-        training_data:
+        training_data_dir:
             Location of saved cg data including delta forces
         force_tag:
             String identifying the produced delta forces
-        load_cg_structure: 
+        load_cg_structure:
             Whether cg structure should be loaded for topology information
+        
         Returns
         -------
-        Tuple of np.ndarrays containing coarse grained coordinates, delta forces, and embeddings,
+        Tuple of np.ndarrays containing coarse grained coordinates, delta forces, embeddings,
+        and the cg_structure if requested (md.Trajectory or None)
         """
         mol_save_templ = os.path.join(
             training_data_dir,
