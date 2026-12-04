@@ -40,6 +40,7 @@ def process_sim_input(
     mass_scale: Optional[float] = 418.4,
     collection_cls: Type[SampleCollection] = SampleCollection,
     smpl_loader: Type[DatasetLoader] = SimInput_loader,
+    save_cg_structure: Optional[bool] = True,
     excluded_order: Optional[int] = None,
     symmetrize_excluded_pairs: bool = False,
     excluded_prior_nls: Optional[List[str]] = None,
@@ -161,8 +162,8 @@ def process_sim_input(
                 cg_mass_list.append(cg_masses)
                 cg_nls_list.append(prior_nls)
                 cg_excl_list.append(excluded_pairs)
-
-        samples.save_cg_output(save_dir, save_coord_force=False, save_cg_maps=False)
+        if save_cg_structure:
+            samples.save_cg_output(save_dir, save_coord_force=False, save_cg_maps=False)
 
     data_list = []
     for coords, types, masses, nls, excl in zip(
